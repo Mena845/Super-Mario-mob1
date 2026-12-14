@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
 import { JUMP_VELOCITY, TICK_MS, VIEW } from '@/game/constants';
-import { LEVELS, cloneCoins, cloneEnemies } from '@/game/levels';
+import { LEVELS, cloneBlocks, cloneCoins, cloneEnemies, clonePipes } from '@/game/levels';
 import {
   applyGravity,
   applyInput,
@@ -12,15 +12,20 @@ import {
   intersects,
   isPlayerDead,
   moveEnemies,
-  resolvePlatformCollisions,
+  movePickups,
+  resolveBlockCollisions,
+  resolveSolidCollisions,
   stompBounce,
 } from '@/game/physics';
-import type { Coin, Enemy, GameStatus, InputState, Player } from '@/game/types';
+import type { Block, Coin, Enemy, GameStatus, InputState, Pickup, Pipe, Player } from '@/game/types';
 
 type Snapshot = {
   player: Player;
   coins: Coin[];
   enemies: Enemy[];
+  blocks: Block[];
+  pipes: Pipe[];
+  pickups: Pickup[];
   cameraX: number;
 };
 
@@ -31,6 +36,9 @@ function makeSnapshot(levelIndex: number): Snapshot {
     player,
     coins: cloneCoins(lvl),
     enemies: cloneEnemies(lvl),
+    blocks: cloneBlocks(lvl),
+    pipes: clonePipes(lvl),
+    pickups: [],
     cameraX: cameraX(player, lvl.width),
   };
 }
@@ -107,16 +115,65 @@ export function useMarioGame() {
       if (status !== 'play') return;
       const p = world.current.player;
       const lvl = LEVELS[levelIndex];
+      const baseSolids = [...lvl.platforms, ...world.current.pipes];
 
       applyInput(p, keys.current);
       applyGravity(p);
       clampPlayerToWorld(p, lvl.width);
-      resolvePlatformCollisions(p, lvl.platforms);
+      resolveSolidCollisions(p, baseSolids);
+      const hit = resolveBlockCollisions(p, world.current.blocks);
+      if (hit) {
+        hit.used = true;
+        if (hit.bonus === 'coin') {
+          setScore((sc) => sc + 1);
+          world.current.pickups.push({
+            id: hit.id + 2000,
+            kind: 'coin',
+            x: hit.x + 8,
+            y: hit.y - 20,
+            w: 16,
+            h: 16,
+            vx: 0,
+            vy: -6,
+            alive: true,
+          });
+        } else {
+          world.current.pickups.push({
+            id: hit.id + 1000,
+            kind: 'mushroom',
+            x: hit.x + 4,
+            y: hit.y - 24,
+            w: 24,
+            h: 24,
+            vx: 1.4,
+            vy: -2,
+            alive: true,
+          });
+        }
+      }
 
       if (isPlayerDead(p)) {
         setStatus('lose');
         setSnapshot({ ...world.current });
         return;
+      }
+
+      movePickups(world.current.pickups, lvl.width, [...lvl.platforms, ...world.current.pipes, ...world.current.blocks]);
+      for (const pu of world.current.pickups) {
+        if (!pu.alive) continue;
+        if (pu.kind === 'coin') {
+          // pop coin from block: disappears when it falls back down
+          if (pu.vy > 4) pu.alive = false;
+          continue;
+        }
+        if (!intersects(p, pu)) continue;
+        pu.alive = false;
+        if (!p.big) {
+          p.big = true;
+          p.y -= 12;
+          p.h = 44;
+        }
+        setScore((sc) => sc + 5);
       }
 
       moveEnemies(world.current.enemies);
@@ -127,6 +184,11 @@ export function useMarioGame() {
           e.alive = false;
           stompBounce(p);
           setScore((sc) => sc + 2);
+        } else if (p.big) {
+          p.big = false;
+          p.h = 32;
+          p.y -= 2;
+          e.alive = false;
         } else {
           setStatus('lose');
         }
@@ -144,7 +206,15 @@ export function useMarioGame() {
       }
 
       world.current.cameraX = cameraX(p, lvl.width);
-      setSnapshot({ player: { ...p }, coins: [...world.current.coins], enemies: [...world.current.enemies], cameraX: world.current.cameraX });
+      setSnapshot({
+        player: { ...p },
+        coins: [...world.current.coins],
+        enemies: [...world.current.enemies],
+        blocks: [...world.current.blocks],
+        pipes: [...world.current.pipes],
+        pickups: world.current.pickups.filter((x) => x.alive).map((x) => ({ ...x })),
+        cameraX: world.current.cameraX,
+      });
     }, TICK_MS);
     return () => clearInterval(id);
   }, [status, levelIndex]);
@@ -158,6 +228,9 @@ export function useMarioGame() {
     player: snapshot.player,
     coins: snapshot.coins,
     enemies: snapshot.enemies,
+    blocks: snapshot.blocks,
+    pipes: snapshot.pipes,
+    pickups: snapshot.pickups,
     cameraX: snapshot.cameraX,
     view: VIEW,
     actions: { jump, reset, setLeft, setRight },

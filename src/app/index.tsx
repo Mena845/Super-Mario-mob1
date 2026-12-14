@@ -31,6 +31,9 @@ export default function HomeScreen() {
               player={game.player}
               coins={game.coins}
               enemies={game.enemies}
+              blocks={game.blocks}
+              pipes={game.pipes}
+              pickups={game.pickups}
               status={game.status}
               score={game.score}
               scale={scale}
